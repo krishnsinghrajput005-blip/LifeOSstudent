@@ -1,155 +1,304 @@
-import React, { useState, useEffect } from 'react';
-import { Wifi, Battery, Signal } from 'lucide-react';
-import Dashboard from './components/Dashboard';
-import Timeline from './components/Timeline';
-import VoiceInput from './components/VoiceInput';
-import SettingsMemory from './components/SettingsMemory';
-import { supabaseService } from './services/supabaseService';
-import { aiService } from './services/aiService';
+import React, { useState, useEffect, useRef } from 'react';
+import Navbar from './components/Navbar';
+import ShowroomCanvas from './components/ShowroomCanvas';
+import HeroSection from './components/HeroSection';
+import ConfiguratorPanel from './components/ConfiguratorPanel';
+import DealershipShowcase from './components/DealershipShowcase';
+import DealSimulator from './components/DealSimulator';
+import VIPBooking from './components/VIPBooking';
 
 export default function App() {
-  const [schedule, setSchedule] = useState([]);
-  const [profile, setProfile] = useState({ name: 'Alex' });
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [systemTime, setSystemTime] = useState('');
+  // 3D Car & Configurator State
+  const [carColor, setCarColor] = useState('#c0c0c0'); // Classic Silver Arrow default
+  const [headlightsOn, setHeadlightsOn] = useState(false);
+  const [underglowOn, setUnderglowOn] = useState(true);
+  const [doorsOpen, setDoorsOpen] = useState(false);
 
-  // 1. Initial mounting setup
+  // Scroller tracking
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const [activeSection, setActiveSection] = useState(0);
+
+  // Dealership/Financial State
+  const [carMSRP, setCarMSRP] = useState(220000);
+  const [carName, setCarName] = useState('Mercedes-AMG SLS Coupe');
+  const [estimatedPayment, setEstimatedPayment] = useState(0);
+  const [term, setTerm] = useState(36);
+  const [isLease, setIsLease] = useState(true);
+
+  // Web Audio Synth State
+  const [engineSoundOn, setEngineSoundOn] = useState(false);
+  const audioCtxRef = useRef(null);
+  const oscRef = useRef(null);
+  const osc2Ref = useRef(null);
+  const gainNodeRef = useRef(null);
+  const lfoRef = useRef(null);
+
+  // 1. Setup Scroll-driven triggers
   useEffect(() => {
-    // Load student profile and current schedule
-    const loadInitialData = async () => {
-      try {
-        const userProfile = await supabaseService.getUserProfile();
-        setProfile(userProfile);
-        
-        const userSchedule = await supabaseService.getSchedule();
-        setSchedule(userSchedule);
-      } catch (err) {
-        console.error('Error loading initial data:', err);
-      }
-    };
-    loadInitialData();
-
-    // 2. Real-time Status Bar Clock
-    const updateClock = () => {
-      const now = new Date();
-      let hours = now.getHours();
-      let minutes = now.getMinutes();
-      const minutesStr = String(minutes).padStart(2, '0');
+    const handleScroll = () => {
+      const scrollY = window.scrollY;
+      const height = window.innerHeight;
+      const totalHeight = document.documentElement.scrollHeight - height;
       
-      // We will show it in 12h format or 24h format. Let's do 12h format for student familiarity
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12;
-      hours = hours ? hours : 12; // 0 should be 12
-      setSystemTime(`${hours}:${minutesStr} ${ampm}`);
-    };
-    
-    updateClock();
-    const timer = setInterval(updateClock, 30000); // update every 30 seconds
-    return () => clearInterval(timer);
-  }, []);
+      // Calculate progress
+      const progress = totalHeight > 0 ? scrollY / totalHeight : 0;
+      setScrollProgress(progress);
 
-  // 3. Trigger speech/text day planner compilation
-  const handleProcessPlan = async (rawText) => {
-    setIsProcessing(true);
-    try {
-      const generatedPlan = await aiService.generateSchedule(rawText, profile);
-      console.log('LifeOS Student App: Final schedule object sent to Timeline.jsx:', generatedPlan);
-      if (generatedPlan && generatedPlan.length > 0) {
-        const saved = await supabaseService.saveSchedule(generatedPlan);
-        setSchedule(saved);
+      // Determine active section index based on current scroll position
+      const secIdx = Math.round(scrollY / height);
+      const boundedIdx = Math.max(0, Math.min(3, secIdx));
+      setActiveSection(boundedIdx);
+
+      // Auto-open doors when parked in inventory/showcase section
+      if (boundedIdx === 2) {
+        setDoorsOpen(true);
+      } else {
+        setDoorsOpen(false);
       }
-    } catch (err) {
-      console.error('Failed to compile speech plan:', err);
-    } finally {
-      setIsProcessing(false);
-    }
-  };
 
-  // 4. Toggle task completions
-  const handleToggleTask = async (taskId, completed) => {
+      // Slightly increase motor frequency based on scroll-speed
+      adjustEnginePitchForSpeed(progress);
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [engineSoundOn]);
+
+  // 2. Web Audio Synthesizer (Zero-Network-Asset Engine Rumble)
+  const startEngine = () => {
+    if (audioCtxRef.current) {
+      audioCtxRef.current.resume();
+      return;
+    }
+
     try {
-      const updated = await supabaseService.toggleTaskCompletion(taskId, completed);
-      setSchedule(updated);
-    } catch (err) {
-      console.error('Failed to toggle completion:', err);
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioContextClass();
+      audioCtxRef.current = ctx;
+
+      // Base oscillators for cylinders rumble
+      const osc = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(32, ctx.currentTime); // Deep hum
+
+      osc2.type = 'square';
+      osc2.frequency.setValueAtTime(64, ctx.currentTime); // Harmonic
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(120, ctx.currentTime); // Warm filter
+
+      gain.gain.setValueAtTime(0.06, ctx.currentTime); // Low baseline volume
+
+      // LFO to simulate cylinder firing vibrations
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(8, ctx.currentTime); // 8Hz vibration
+      lfoGain.gain.setValueAtTime(1.5, ctx.currentTime);
+
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+      lfoGain.connect(osc2.frequency);
+
+      // Connections
+      osc.connect(filter);
+      osc2.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start();
+      osc2.start();
+      lfo.start();
+
+      oscRef.current = osc;
+      osc2Ref.current = osc2;
+      gainNodeRef.current = gain;
+      lfoRef.current = lfo;
+
+    } catch (e) {
+      console.warn('Web Audio API not supported on this client browser.', e);
     }
   };
 
-  // 5. Handle updates from Settings Panel
-  const handleSaveProfile = (updatedProfile) => {
-    setProfile(updatedProfile);
+  const toggleEngineSound = () => {
+    if (!engineSoundOn) {
+      startEngine();
+      setEngineSoundOn(true);
+      if (audioCtxRef.current) {
+        audioCtxRef.current.resume();
+      }
+    } else {
+      setEngineSoundOn(false);
+      if (audioCtxRef.current) {
+        audioCtxRef.current.suspend();
+      }
+    }
+  };
+
+  // Rev engine pitch (triggered on color selection or booking submit)
+  const revEngine = () => {
+    if (!engineSoundOn || !audioCtxRef.current || !oscRef.current) return;
+
+    const ctx = audioCtxRef.current;
+    const osc = oscRef.current;
+    const osc2 = osc2Ref.current;
+    const gain = gainNodeRef.current;
+    const now = ctx.currentTime;
+
+    try {
+      // Ramp up
+      osc.frequency.cancelScheduledValues(now);
+      osc.frequency.setValueAtTime(osc.frequency.value, now);
+      osc.frequency.exponentialRampToValueAtTime(120, now + 0.22); // High V12 rev
+
+      osc2.frequency.cancelScheduledValues(now);
+      osc2.frequency.setValueAtTime(osc2.frequency.value, now);
+      osc2.frequency.exponentialRampToValueAtTime(240, now + 0.22);
+
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(gain.gain.value, now);
+      gain.gain.linearRampToValueAtTime(0.22, now + 0.18); // Volume boost
+
+      // Ramp down back to idle hum
+      osc.frequency.exponentialRampToValueAtTime(32, now + 1.2);
+      osc2.frequency.exponentialRampToValueAtTime(64, now + 1.2);
+      gain.gain.exponentialRampToValueAtTime(0.06, now + 1.2);
+    } catch (err) {
+      console.warn('Pitch ramp failed', err);
+    }
+  };
+
+  // Increase hum pitch slightly based on page scroll speed to simulate acceleration
+  const adjustEnginePitchForSpeed = (progress) => {
+    if (!engineSoundOn || !audioCtxRef.current || !oscRef.current) return;
+    const ctx = audioCtxRef.current;
+    const osc = oscRef.current;
+    const osc2 = osc2Ref.current;
+    const now = ctx.currentTime;
+
+    // Map scroll progress to subtle engine pitch (32Hz idle to 60Hz cruise)
+    const targetFreq1 = 32 + (progress * 28);
+    const targetFreq2 = 64 + (progress * 56);
+
+    try {
+      osc.frequency.setTargetAtTime(targetFreq1, now, 0.2);
+      osc2.frequency.setTargetAtTime(targetFreq2, now, 0.2);
+    } catch (e) {}
+  };
+
+  // 3. Selection callbacks from Inventory Cards
+  const handleSelectCar = (msrpValue, colorHex, nameString) => {
+    setCarMSRP(msrpValue);
+    setCarColor(colorHex);
+    setCarName(nameString);
+    
+    // Rev engine to celebrate model swap
+    revEngine();
+
+    // Scroll to Configurator
+    const configuratorSection = document.getElementById('section-1');
+    if (configuratorSection) {
+      configuratorSection.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  // 4. Booking callbacks
+  const handleProceedToBooking = (payment, months, leaseBool) => {
+    setEstimatedPayment(payment);
+    setTerm(months);
+    setIsLease(leaseBool);
+
+    // Scroll to VIP Booking section
+    const bookingSection = document.getElementById('section-3');
+    if (bookingSection) {
+      bookingSection.scrollIntoView({ behavior: 'smooth' });
+    }
   };
 
   return (
-    <div className="app-container">
-      {/* Device Presentation Wrapper */}
-      <div className="phone-frame">
+    <div className="sovereign-app">
+      {/* 3D Canvas Background fixed to screen */}
+      <ShowroomCanvas
+        carColor={carColor}
+        headlightsOn={headlightsOn}
+        underglowOn={underglowOn}
+        doorsOpen={doorsOpen}
+        scrollProgress={scrollProgress}
+        activeSection={activeSection}
+      />
+
+      {/* Floating Navbar */}
+      <Navbar
+        activeSection={activeSection}
+        setActiveSection={setActiveSection}
+        engineSoundOn={engineSoundOn}
+        toggleEngineSound={toggleEngineSound}
+      />
+
+      {/* Scrollable HUD Container */}
+      <div className="scroll-hud">
         
-        {/* Virtual Camera Cutout */}
-        <div className="phone-notch"></div>
+        {/* Section 0: Hero Landing */}
+        <section id="section-0" className="hud-section active-overlay">
+          <HeroSection 
+            onStartConfiguring={() => {
+              const element = document.getElementById('section-1');
+              if (element) element.scrollIntoView({ behavior: 'smooth' });
+            }}
+          />
+        </section>
 
-        {/* System Status Bar */}
-        <div className="phone-status-bar">
-          <span>{systemTime}</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Signal size={14} style={{ opacity: 0.8 }} />
-            <Wifi size={14} style={{ opacity: 0.8 }} />
-            <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-              <Battery size={16} style={{ opacity: 0.8 }} />
-              <span style={{ fontSize: '10px', fontWeight: 'bold' }}>88%</span>
-            </div>
+        {/* Section 1: Configurator Studio */}
+        <section id="section-1" className="hud-section">
+          <div className="config-overlay-grid">
+            <div className="config-spacer" />
+            <ConfiguratorPanel
+              carColor={carColor}
+              setCarColor={setCarColor}
+              headlightsOn={headlightsOn}
+              setHeadlightsOn={setHeadlightsOn}
+              underglowOn={underglowOn}
+              setUnderglowOn={setUnderglowOn}
+              doorsOpen={doorsOpen}
+              setDoorsOpen={setDoorsOpen}
+              revEngine={revEngine}
+            />
           </div>
-        </div>
+        </section>
 
-        {/* Scrollable Mobile screen layout */}
-        <div className="phone-content">
-          
-          {/* Main Dashboard Widget */}
-          <Dashboard 
-            schedule={schedule} 
-            userName={profile.name} 
-            onOpenSettings={() => setIsSettingsOpen(true)} 
-          />
+        {/* Section 2: Showroom Showcase */}
+        <section id="section-2" className="hud-section">
+          <div className="showcase-overlay-wrapper">
+            <DealershipShowcase
+              onSelectCar={handleSelectCar}
+              currentCarColor={carColor}
+            />
+          </div>
+        </section>
 
-          {/* Timeline View */}
-          <Timeline 
-            schedule={schedule} 
-            onToggleTask={handleToggleTask} 
-          />
-
-        </div>
-
-        {/* Speech Microphone Input & suggestion controller */}
-        <div className="speech-dock">
-          <VoiceInput 
-            onProcessPlan={handleProcessPlan} 
-            isProcessing={isProcessing} 
-          />
-        </div>
-
-        {/* Android Virtual Nav pill */}
-        <div 
-          style={{
-            position: 'absolute',
-            bottom: '8px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            width: '120px',
-            height: '4px',
-            backgroundColor: 'rgba(255, 255, 255, 0.25)',
-            borderRadius: '10px',
-            zIndex: 105,
-            pointerEvents: 'none'
-          }}
-        ></div>
-
-        {/* User Configuration Slide Panel */}
-        <SettingsMemory 
-          isOpen={isSettingsOpen} 
-          onClose={() => setIsSettingsOpen(false)} 
-          onSave={handleSaveProfile} 
-        />
+        {/* Section 3: Financing & Reservation Booking */}
+        <section id="section-3" className="hud-section">
+          <div className="deal-split-overlay">
+            <DealSimulator
+              carMSRP={carMSRP}
+              carName={carName}
+              onProceedToBooking={handleProceedToBooking}
+            />
+            
+            <VIPBooking
+              carName={carName}
+              carColor={carColor}
+              estimatedPayment={estimatedPayment}
+              term={term}
+              isLease={isLease}
+              triggerCelebration={revEngine}
+            />
+          </div>
+        </section>
 
       </div>
     </div>
